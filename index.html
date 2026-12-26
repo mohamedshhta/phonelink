@@ -1,26 +1,38 @@
 <!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>PhoneLink</title>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <style>body{font-family:sans-serif;background:#111;color:#eee;margin:0;padding:12px}button{font-size:18px;padding:12px;margin:4px;border-radius:10px;border:0;background:#2a6;color:#fff;opacity:.5}
-button.on{opacity:1}#x{background:#a33;opacity:1}video{width:100%;background:#000;border-radius:8px;margin-top:8px}#s{color:#9cf}</style>
-<h3>PhoneLink</h3><div id=s>connecting…</div>
-<div><button id=c>🎥 Camera</button><button id=m>🎤 Mic</button><button id=d>🖥 Screen</button><button id=t>🗣 Talk to PC</button><button id=x>⏹ Stop</button></div>
-<video id=v autoplay playsinline controls></video>
+button.on{opacity:1}button:disabled{background:#444;opacity:.4}#x{background:#a33}video{width:100%;background:#000;border-radius:8px;margin-top:8px}#s{color:#9cf;min-height:3em}#dbg{color:#888;font-size:12px;white-space:pre-wrap}</style>
+<h3>PhoneLink</h3><div id=s>starting…</div>
+<div><button id=c disabled>🎥 Camera</button><button id=m disabled>🎤 Mic</button><button id=d disabled>🖥 Screen</button><button id=t disabled>🗣 Talk to PC</button><button id=x disabled>⏹ Stop</button></div>
+<video id=v autoplay playsinline controls></video><div id=dbg></div>
 <script>
-const secret=location.hash.slice(1)||localStorage.secret; if(location.hash){localStorage.secret=secret;history.replaceState(null,'',location.pathname)}
+const b64=s=>JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g,'+').replace(/_/g,'/')))));
+if(location.hash){const [sec,tu]=location.hash.slice(1).split('~');localStorage.secret=sec;if(tu)localStorage.turn=tu;else delete localStorage.turn;history.replaceState(null,'',location.pathname)}
+const secret=localStorage.secret; let turn=[];try{if(localStorage.turn)turn=b64(localStorage.turn)}catch(e){}
 const dev=localStorage.dev||(localStorage.dev=(crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).slice(2)));
-const ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'turn:openrelay.metered.ca:443?transport=tcp',username:'openrelayproject',credential:'openrelayproject'}]};
-const S=t=>s.textContent=t; let sel={camera:0,mic:0,screen:0},conn,tcall,tm;
+const ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'},...turn]};
+const S=t=>s.textContent=t, D=t=>dbg.textContent+=t+'\n', btns=[c,m,d,t,x];
+const enable=on=>btns.forEach(b=>b.disabled=!on);
+let sel={camera:0,mic:0,screen:0},conn,tcall,tm,ready=false;
+if(!secret){S('No key: open the full private link you were given (it ends with #...).');throw 0}
+D('relay servers: '+turn.length);
+S('1/4 contacting the PeerJS signaling server…');
+const t1=setTimeout(()=>{if(!ready&&!peer.open)S('1/4 FAILED: cannot reach the signaling server (0.peerjs.com). Your mobile network or browser may block it. Try Wi-Fi.')},12000);
 const peer=new Peer({config:ICE});
-peer.on('open',()=>{conn=peer.connect('pl-'+secret,{reliable:true});
-  conn.on('open',()=>{S('asking PC…');conn.send({t:'hello',dev,name:navigator.platform||'phone'})});
-  conn.on('data',d=>{if(d.t==='ready')S('PC connected ✓');else if(d.t==='denied')S('Refused on PC');else if(d.t==='error')S('PC error: '+d.msg)});
-  conn.on('close',()=>S('Disconnected — reload'))});
-peer.on('error',e=>S(e.type==='peer-unavailable'?'PC agent is not running':'Error: '+e.type));
+peer.on('open',id=>{clearTimeout(t1);D('peer '+id);S('2/4 looking for your PC…');
+  conn=peer.connect('pl-'+secret,{reliable:true});
+  const t2=setTimeout(()=>{if(!ready)S('2/4 FAILED: PC found/registered but the direct link did not open after 20s (network blocks direct connection). A relay (TURN) is needed. ice='+(conn.peerConnection&&conn.peerConnection.iceConnectionState))},20000);
+  setInterval(()=>{try{if(conn.open)conn.send({t:'ping'})}catch(e){}},3000);
+  conn.on('open',()=>{clearTimeout(t2);S('3/4 asking PC for approval… look at the PC screen');conn.send({t:'hello',dev,name:navigator.platform||'phone'})});
+  conn.on('data',d=>{if(d.t==='ready'){ready=true;S('4/4 PC connected ✓');enable(true)}else if(d.t==='denied')S('Refused on PC');else if(d.t==='error')S('PC error: '+d.msg)});
+  conn.on('close',()=>{ready=false;enable(false);S('Disconnected — reload the page')})});
+peer.on('error',e=>S(e.type==='peer-unavailable'?'2/4 FAILED: PC agent is not running or not registered':'Error: '+e.type));
+peer.on('disconnected',()=>D('signaling disconnected'));
 peer.on('call',call=>{call.answer();call.on('stream',st=>{v.srcObject=st;v.play()})});
 for(const [id,k] of [['c','camera'],['m','mic'],['d','screen']])
-  document.getElementById(id).onclick=e=>{sel[k]^=1;e.target.classList.toggle('on',!!sel[k]);conn.send({t:'start',kinds:{...sel}})};
-t.onclick=async()=>{ if(tcall){tcall.close();tcall=null;tm.getTracks().forEach(k=>k.stop());t.classList.remove('on');return}
+  document.getElementById(id).onclick=e=>{if(!ready)return;sel[k]^=1;e.target.classList.toggle('on',!!sel[k]);conn.send({t:'start',kinds:{...sel}})};
+t.onclick=async()=>{ if(!ready)return;if(tcall){tcall.close();tcall=null;tm.getTracks().forEach(k=>k.stop());t.classList.remove('on');return}
   try{tm=await navigator.mediaDevices.getUserMedia({audio:true})}catch(e){S('Mic blocked: '+e);return}
   tcall=peer.call('pl-'+secret,tm);t.classList.add('on')};
-x.onclick=()=>{sel={camera:0,mic:0,screen:0};[c,m,d].forEach(b=>b.classList.remove('on'));conn.send({t:'stop'});v.srcObject=null;if(tcall)t.click()};
+x.onclick=()=>{if(!ready)return;sel={camera:0,mic:0,screen:0};[c,m,d].forEach(b=>b.classList.remove('on'));conn.send({t:'stop'});v.srcObject=null;if(tcall)t.click()};
 </script>
